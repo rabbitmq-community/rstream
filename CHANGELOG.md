@@ -7,6 +7,9 @@ All notable changes to this project will be documented in this file.
 ### Added
 - Support the `stream-initial-offset` stream argument (RabbitMQ 4.4.0+) through the new `initial_offset` parameter of `create_stream()` on `Client`, `Producer` and `Consumer`. Values outside `[0, 2**62 - 1]` raise `ValueError`. See [#277](https://github.com/rabbitmq-community/rstream/issues/277)
 
+### Fixed
+- `Connection` no longer drops a frame that arrives together with the end of the stream. A response that the broker sends right before it closes the connection, such as a refused login, was lost behind a TLS proxy: `authenticate()` then timed out instead of raising `AuthenticationFailure`.
+
 ## 1.1.1 - 2026-10-19
 
 - [Release 1.1.1](https://github.com/rabbitmq-community/rstream/releases/tag/v1.1.1)
