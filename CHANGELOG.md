@@ -2,10 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## 1.1.2 - 2026-12-14
+
+- [Release 1.1.2](https://github.com/rabbitmq-community/rstream/releases/tag/v1.1.2)
 
 ### Added
-- Support the `stream-initial-offset` stream argument (RabbitMQ 4.4.0+) through the new `initial_offset` parameter of `create_stream()` on `Client`, `Producer` and `Consumer`. Values outside `[0, 2**62 - 1]` raise `ValueError`. See [#277](https://github.com/rabbitmq-community/rstream/issues/277)
+- Support the `stream-initial-offset` stream argument (RabbitMQ 4.4.0+) through the new `initial_offset` parameter of `create_stream()` on `Client`, `Producer` and `Consumer`. Values outside `[0, 2**62 - 1]` raise `ValueError`. By @Gsantomaggio in [#281](https://github.com/rabbitmq-community/rstream/pull/281). See [#277](https://github.com/rabbitmq-community/rstream/issues/277)
+
+### Changed
+- Update GitHub Actions to Node 24 compatible versions by @Gsantomaggio in [#280](https://github.com/rabbitmq-community/rstream/pull/280)
 
 ## 1.1.1 - 2026-10-19
 
