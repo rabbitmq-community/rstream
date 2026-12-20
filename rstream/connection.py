@@ -53,9 +53,10 @@ class Connection:
     async def _read(self, n: int) -> bytearray:
         assert self._reader is not None
         while len(self._buffer) < n:
-            self._buffer += await self._reader.read(CHUNK_SIZE)
-            if self._reader.at_eof():
+            chunk = await self._reader.read(CHUNK_SIZE)
+            if not chunk:
                 raise ConnectionClosed
+            self._buffer += chunk
 
         data = self._buffer[:n]
         del self._buffer[:n]

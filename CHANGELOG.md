@@ -12,6 +12,9 @@ All notable changes to this project will be documented in this file.
 ### Changed
 - Update GitHub Actions to Node 24 compatible versions by @Gsantomaggio in [#280](https://github.com/rabbitmq-community/rstream/pull/280)
 
+### Fixed
+- `Connection` no longer drops a frame that arrives together with the end of the stream. A response that the broker sends right before it closes the connection, such as a refused login, was lost behind a TLS proxy: `authenticate()` then timed out instead of raising `AuthenticationFailure`.
+
 ## 1.1.1 - 2026-10-19
 
 - [Release 1.1.1](https://github.com/rabbitmq-community/rstream/releases/tag/v1.1.1)
