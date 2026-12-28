@@ -333,21 +333,17 @@ class Producer(IReliableEntity):
         return publisher
 
     def _get_next_available_id(self) -> int:
-        # as first loop we always go ahead with the ID to avoid race condition
-        # during the reassign of the ID. We have seen it in some edge cases with the
-        # other clients
-        if self._last_publisher_id.value < MAX_ITEM_ALLOWED - 1:
-            return self._last_publisher_id.inc()
-
-        # if the last id is greater than MAX_ITEM_ALLOWED
-        # we need to loop through all the IDs to find an available one
-        for pub_id in range(0, MAX_ITEM_ALLOWED - 1):
+        # Always advance from the last issued ID and wrap across [0, MAX_ITEM_ALLOWED)
+        # to avoid immediately reusing a just-released ID while skipping any ID still
+        # held by an active publisher.
+        start = (self._last_publisher_id.value + 1) % MAX_ITEM_ALLOWED
+        for offset in range(MAX_ITEM_ALLOWED):
+            pub_id = (start + offset) % MAX_ITEM_ALLOWED
             if pub_id not in self._publishers:
                 return self._last_publisher_id.swap_value(pub_id)
 
         # if we reach this point it means we have reached the max limit of publishers
-        # each publisher has a unique ID and can't be > MAX_ITEM_ALLOWED
-
+        # each publisher has a unique ID and can't be >= MAX_ITEM_ALLOWED
         raise MaxPublishersPerInstance("Max publishers per connection reached")
 
     async def send_batch(
