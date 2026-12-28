@@ -354,21 +354,17 @@ class Consumer(IReliableEntity):
         return subscriber.subscription_id
 
     async def get_available_id(self) -> int:
-
-        # as first loop we always go ahead with the ID to avoid race condition
-        # during the reassign of the ID. We have seen it in some edge cases with the
-        # other clients
-        if self._last_subscriber_id.value < MAX_ITEM_ALLOWED - 1:
-            return self._last_subscriber_id.inc()
-
-        # if the last id is greater than MAX_ITEM_ALLOWED
-        # we need to loop through all the IDs to find an available one
-        for subscribing_id in range(0, MAX_ITEM_ALLOWED - 1):
+        # Always advance from the last issued ID and wrap across [0, MAX_ITEM_ALLOWED)
+        # to avoid immediately reusing a just-released ID while skipping any ID still
+        # held by an active subscriber.
+        start = (self._last_subscriber_id.value + 1) % MAX_ITEM_ALLOWED
+        for offset in range(MAX_ITEM_ALLOWED):
+            subscribing_id = (start + offset) % MAX_ITEM_ALLOWED
             if subscribing_id not in self._subscribers:
                 return self._last_subscriber_id.swap_value(subscribing_id)
 
         # if we reach this point it means we have reached the max limit of subscribers
-        # each subscriber has a unique ID and can't be > MAX_ITEM_ALLOWED
+        # each subscriber has a unique ID and can't be >= MAX_ITEM_ALLOWED
         raise exceptions.MaxConsumersPerInstance("Max consumers per connection reached")
 
     async def unsubscribe(self, subscriber_id: int) -> None:

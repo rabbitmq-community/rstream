@@ -26,6 +26,7 @@ from rstream import (
     utils,
 )
 from rstream.client import Client
+from rstream.constants import MAX_ITEM_ALLOWED
 from rstream.encoding import encode_publish
 from rstream.producer import _MessageNotification, _Publisher
 
@@ -773,6 +774,124 @@ async def test_send_async_does_not_drop_confirmation_racing_with_send(monkeypatc
 
     assert len(confirmed) == 50
     assert all(c.is_confirmed is True for c in confirmed)
+
+
+def _make_publisher(publisher_id: int, stream: str) -> _Publisher:
+    return _Publisher(
+        id=publisher_id,
+        reference=None,
+        stream=stream,
+        sequence=utils.MonotonicSeq(),
+        client=SimpleNamespace(),  # type: ignore
+    )
+
+
+async def test_producer_id_wraparound_skips_active_publishers() -> None:
+    producer = Producer("localhost", username="guest", password="guest")
+    long_lived_ids = {1, 2, 5}
+
+    for expected_id in range(MAX_ITEM_ALLOWED):
+        pub_id = producer._get_next_available_id()
+        assert pub_id == expected_id
+        if pub_id in long_lived_ids:
+            producer._publishers[pub_id] = _make_publisher(pub_id, f"active-{pub_id}")
+
+    # Wrapping past MAX_ITEM_ALLOWED - 1 must reuse free slot 0, then skip active
+    # IDs (1, 2, 5) instead of blindly incrementing and colliding with them.
+    first_wrapped = producer._get_next_available_id()
+    assert first_wrapped == 0
+    producer._publishers[first_wrapped] = _make_publisher(first_wrapped, "wrapped-0")
+
+    assert producer._get_next_available_id() == 3
+    assert producer._get_next_available_id() == 4
+    assert producer._get_next_available_id() == 6
+
+    # Releasing slot 0 must not cause immediate reuse on the next allocation.
+    del producer._publishers[first_wrapped]
+    assert producer._get_next_available_id() == 7
+
+
+async def test_producer_id_allocation_uses_last_slot_and_enforces_limit() -> None:
+    producer = Producer("localhost", username="guest", password="guest")
+    last_slot = MAX_ITEM_ALLOWED - 1
+
+    for pub_id in range(last_slot):
+        producer._publishers[pub_id] = _make_publisher(pub_id, f"stream-{pub_id}")
+    producer._last_publisher_id.swap_value(last_slot)
+
+    # Slot MAX_ITEM_ALLOWED - 1 is the only free ID and must still be allocated.
+    allocated = producer._get_next_available_id()
+    assert allocated == last_slot
+    producer._publishers[allocated] = _make_publisher(allocated, f"stream-{allocated}")
+
+    with pytest.raises(exceptions.MaxPublishersPerInstance):
+        producer._get_next_available_id()
+
+
+async def test_get_or_create_publisher_wraparound_preserves_active_publisher(monkeypatch) -> None:
+    producer = Producer("localhost", username="guest", password="guest")
+    declared_ids: set[int] = set()
+
+    class FakeClient:
+        async def inc_available_id(self) -> int:
+            return len(declared_ids) + 1
+
+        async def declare_publisher(
+            self,
+            stream: str,
+            reference: object = None,
+            publisher_id: int = 0,
+        ) -> None:
+            if publisher_id in declared_ids:
+                raise exceptions.PreconditionFailed(f"publisher_id {publisher_id} already declared")
+            declared_ids.add(publisher_id)
+
+        async def delete_publisher(self, publisher_id: int) -> None:
+            declared_ids.discard(publisher_id)
+
+        def add_handler(self, *args, **kwargs) -> None:
+            pass
+
+        def remove_handler(self, *args, **kwargs) -> None:
+            pass
+
+        def is_connection_alive(self) -> bool:
+            return True
+
+        async def remove_stream(self, stream: str) -> None:
+            pass
+
+        async def free_available_id(self) -> None:
+            pass
+
+        async def get_stream_count(self) -> int:
+            return len(declared_ids)
+
+        async def close(self) -> None:
+            pass
+
+    fake_client = FakeClient()
+
+    async def fake_get_or_create_client(stream: str):
+        return fake_client
+
+    monkeypatch.setattr(producer, "_get_or_create_client", fake_get_or_create_client)
+
+    # Keep stream-1 active across a full ID cycle while cycling transient streams.
+    for idx in range(MAX_ITEM_ALLOWED):
+        stream_name = f"stream-{idx}"
+        pub = await producer._get_or_create_publisher(stream_name)
+        assert pub.id == idx
+        if idx != 1:
+            await producer.clean_up_publishers(stream_name)
+
+    pub_after_wrap_0 = await producer._get_or_create_publisher("stream-wrap-0")
+    pub_after_wrap_1 = await producer._get_or_create_publisher("stream-wrap-1")
+
+    assert pub_after_wrap_0.id == 0
+    assert pub_after_wrap_1.id == 2
+    assert producer._publishers[1].stream == "stream-1"
+    assert declared_ids == {0, 1, 2}
 
 
 # flaky test

@@ -5,6 +5,7 @@ import asyncio
 import logging
 import time
 from functools import partial
+from types import SimpleNamespace
 
 import pytest
 
@@ -25,6 +26,8 @@ from rstream import (
     amqp_decoder,
     exceptions,
 )
+from rstream.constants import MAX_ITEM_ALLOWED
+from rstream.consumer import _Subscriber
 from rstream.recovery import BackOffRecoveryStrategy
 
 from .http_requests import http_api_count_connections_by_name
@@ -1179,3 +1182,61 @@ async def test_consume_with_sac_update_listener_should_be_called_after_kill() ->
             await wait_for(lambda: len(update_calls) >= 1, 10)
     finally:
         await delete_stream_from_consumer(consumer_sac, stream_name)
+
+
+def _make_subscriber(subscription_id: int, stream: str) -> _Subscriber:
+    return _Subscriber(
+        stream=stream,
+        client=SimpleNamespace(),  # type: ignore
+        subscription_id=subscription_id,
+        reference=None,
+        callback=lambda _msg, _ctx: None,
+        decoder=lambda x: x,
+        offset_type=OffsetType.FIRST,
+        offset=0,
+        filter_input=None,
+        properties=None,
+        consumer_update_listener=None,
+    )
+
+
+async def test_consumer_id_wraparound_skips_active_subscribers() -> None:
+    consumer = Consumer("localhost", username="guest", password="guest")
+    long_lived_ids = {1, 2, 5}
+
+    for expected_id in range(MAX_ITEM_ALLOWED):
+        sub_id = await consumer.get_available_id()
+        assert sub_id == expected_id
+        if sub_id in long_lived_ids:
+            consumer._subscribers[sub_id] = _make_subscriber(sub_id, f"active-{sub_id}")
+
+    # Wrapping past MAX_ITEM_ALLOWED - 1 must reuse free slot 0, then skip active
+    # IDs (1, 2, 5) instead of blindly incrementing and colliding with them.
+    first_wrapped = await consumer.get_available_id()
+    assert first_wrapped == 0
+    consumer._subscribers[first_wrapped] = _make_subscriber(first_wrapped, "wrapped-0")
+
+    assert await consumer.get_available_id() == 3
+    assert await consumer.get_available_id() == 4
+    assert await consumer.get_available_id() == 6
+
+    # Releasing slot 0 must not cause immediate reuse on the next allocation.
+    del consumer._subscribers[first_wrapped]
+    assert await consumer.get_available_id() == 7
+
+
+async def test_consumer_id_allocation_uses_last_slot_and_enforces_limit() -> None:
+    consumer = Consumer("localhost", username="guest", password="guest")
+    last_slot = MAX_ITEM_ALLOWED - 1
+
+    for sub_id in range(last_slot):
+        consumer._subscribers[sub_id] = _make_subscriber(sub_id, f"stream-{sub_id}")
+    consumer._last_subscriber_id.swap_value(last_slot)
+
+    # Slot MAX_ITEM_ALLOWED - 1 is the only free ID and must still be allocated.
+    allocated = await consumer.get_available_id()
+    assert allocated == last_slot
+    consumer._subscribers[allocated] = _make_subscriber(allocated, f"stream-{allocated}")
+
+    with pytest.raises(exceptions.MaxConsumersPerInstance):
+        await consumer.get_available_id()
